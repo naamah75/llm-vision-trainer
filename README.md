@@ -1,6 +1,6 @@
 # LLM Vision Trainer
 
-> **Beta software — make a full Home Assistant backup before enabling or using any mutation.**
+> **Before using memory mutations, create and verify a full Home Assistant backup.**
 
 LLM Vision Trainer is an **unofficial, independent companion** for the [LLM Vision](https://github.com/valentinfrlch/ha-llmvision) Home Assistant integration. It helps review image-bearing events, classify examples, and inspect or carefully maintain LLM Vision memory. It is not developed, endorsed, or supported by the LLM Vision project.
 
@@ -33,11 +33,11 @@ The Trainer does **not** modify or redistribute LLM Vision source code. Memory o
 
 ## Install with HACS as a custom repository
 
-No repository or release has been published yet. After a GitHub repository and beta release exist:
+Install the latest stable release from HACS or add this repository as a custom integration repository:
 
 1. Create a **full Home Assistant backup** and verify that it completed.
 2. In HACS, open **Integrations**, choose **Custom repositories**, add this repository URL, and select category **Integration**.
-3. Find **LLM Vision Trainer**, install the beta release, and restart Home Assistant.
+3. Find **LLM Vision Trainer**, install the latest release, and restart Home Assistant.
 4. Go to **Settings → Devices & services → Add integration** and add **LLM Vision Trainer**.
 5. Add a manual Lovelace card with:
 
@@ -58,13 +58,13 @@ Trainer data is stored under Home Assistant's `.storage` directory. Copied event
 - **Back up Home Assistant before every first use after an upgrade and before any memory mutation.** The integration's per-operation JSON backup is not a substitute for a Home Assistant backup.
 - Description edits, rename, reorder, and deletion change the LLM Vision Settings config entry and/or memory files. They do not modify LLM Vision code.
 - Deletion moves an existing image to Trainer quarantine first; it is not immediately erased. Keep quarantine until the result is verified.
-- Backups, copied event images, and quarantine consume disk space. Monitor free space and define your own retention/cleanup procedure. No automatic purge is included in this beta.
+- Backups, copied event images, and quarantine consume disk space. Monitor free space and define your own retention/cleanup procedure. No automatic purge is included.
 - LLM Vision internal APIs and data layout may change. Stop using mutation features after an LLM Vision upgrade until compatibility is confirmed.
 - Do not expose Home Assistant APIs publicly without normal Home Assistant authentication, TLS, and access controls.
 
 ## Existing installations and frontend migration
 
-The card type remains `custom:llm-vision-trainer-card`, so dashboards do not need to be rewritten. Earlier development installs may have a manually copied `www/llm-vision-trainer-card.js` and a resource such as `/local/llm-vision-trainer-card.js` or `/hacsfiles/...`. After installing this beta:
+The card type remains `custom:llm-vision-trainer-card`, so dashboards do not need to be rewritten. Earlier development installs may have a manually copied `www/llm-vision-trainer-card.js` and a resource such as `/local/llm-vision-trainer-card.js` or `/hacsfiles/...`. After installing or upgrading:
 
 1. Confirm the new resource `/llm-vision-trainer/llm-vision-trainer-card.js` exists under **Settings → Dashboards → Resources**.
 2. Remove the old resource only after the card loads from the new URL.

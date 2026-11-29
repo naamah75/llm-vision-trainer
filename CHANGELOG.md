@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0 - 2026-11-29
+
+- First stable release after the beta soak period.
+- Verified end-to-end promotion of confirmed training examples into LLM Vision memory.
+- Preserves transactional backup, rollback, and parallel memory-array consistency.
+
+
 ## 0.1.0-beta.2
 
 - Promote confirmed classifications into LLM Vision memory with backup-before-write and rollback.
