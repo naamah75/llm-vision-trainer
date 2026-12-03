@@ -58,7 +58,7 @@ Trainer data is stored under Home Assistant's `.storage` directory. Copied event
 - **Back up Home Assistant before every first use after an upgrade and before any memory mutation.** The integration's per-operation JSON backup is not a substitute for a Home Assistant backup.
 - Description edits, rename, reorder, and deletion change the LLM Vision Settings config entry and/or memory files. They do not modify LLM Vision code.
 - Deletion moves an existing image to Trainer quarantine first; it is not immediately erased. Keep quarantine until the result is verified.
-- Backups, copied event images, and quarantine consume disk space. Monitor free space and define your own retention/cleanup procedure. No automatic purge is included.
+- Backups, copied event images, and quarantine consume disk space. The Memory dialog offers manual, preview-first cleanup: keep the newest N examples per courier, remove “Non corriere” examples, or clear pending candidates. Every cleanup requires a separate confirmation and creates a backup/quarantine; no purge runs automatically.
 - LLM Vision internal APIs and data layout may change. Stop using mutation features after an LLM Vision upgrade until compatibility is confirmed.
 - Do not expose Home Assistant APIs publicly without normal Home Assistant authentication, TLS, and access controls.
 

@@ -15,6 +15,7 @@ import shutil
 from typing import Any
 
 from .adapter import LlmVisionAdapter
+from .cleanup import non_carrier_indexes, retention_indexes
 from .const import ALLOWED_IMAGE_SUFFIXES, MEMORY_BACKUP_DIR, MEMORY_QUARANTINE_DIR
 
 _SAFE_NAME = re.compile(r"^[^/\\\x00]+$")
@@ -247,6 +248,57 @@ class MemoryManager:
                 if quarantine and quarantine.exists(): await self.hass.async_add_executor_job(self._restore_quarantine, quarantine, source)
                 raise
             return {"status": "ok", "quarantined": str(quarantine) if quarantine else None, "external": external}
+
+    def _cleanup_plan(self, snap: dict[str, Any], action: str, keep: int | None) -> list[int]:
+        self._validate(snap)
+        if action == "non_carrier":
+            return non_carrier_indexes(snap["memory_strings"])
+        if action != "retention" or keep is None:
+            raise MemoryError("Pulizia o limite non valido")
+        try: return retention_indexes(snap["memory_paths"], snap["memory_strings"], keep)
+        except ValueError as err: raise MemoryError(str(err)) from err
+
+    @staticmethod
+    def _cleanup_token(snap: dict[str, Any], action: str, keep: int | None, indexes: list[int]) -> str:
+        payload = {"paths": snap["memory_paths"], "strings": snap["memory_strings"],
+                   "images": snap["images"], "action": action, "keep": keep, "indexes": indexes}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    async def preview_cleanup(self, action: str, keep: int | None = None) -> dict[str, Any]:
+        _, snap = self._read()
+        indexes = self._cleanup_plan(snap, action, keep)
+        items = [{"index": i, "filename": Path(str(snap["memory_paths"][i])).name,
+                  "description": str(snap["memory_strings"][i])} for i in indexes]
+        return {"status": "preview", "action": action, "keep": keep, "count": len(items),
+                "items": items[:100], "truncated": len(items) > 100,
+                "confirm_token": self._cleanup_token(snap, action, keep, indexes)}
+
+    async def apply_cleanup(self, action: str, token: str, keep: int | None = None) -> dict[str, Any]:
+        async with self._lock:
+            entry, snap = self._read(); self._validate(snap)
+            indexes = self._cleanup_plan(snap, action, keep)
+            expected = self._cleanup_token(snap, action, keep, indexes)
+            if not token or not hashlib.compare_digest(token, expected):
+                raise MemoryConflict("Anteprima scaduta: la memoria è cambiata; eseguire una nuova anteprima")
+            original = deepcopy(snap)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            moved: list[tuple[Path, Path]] = []
+            try:
+                for index in sorted(indexes, reverse=True):
+                    source = Path(str(snap["memory_paths"][index]))
+                    if source.exists():
+                        target = self._quarantine_dir / f"{stamp}-{index}-{source.name}"
+                        await self.hass.async_add_executor_job(self._move_to_quarantine, source, target)
+                        moved.append((target, source))
+                    for key in ("memory_paths", "memory_strings"): snap[key].pop(index)
+                    if snap["images"]: snap["images"].pop(index)
+                await self._commit(entry, snap, f"cleanup-{action}", original)
+            except Exception:
+                for source, target in reversed(moved):
+                    if source.exists(): await self.hass.async_add_executor_job(self._restore_quarantine, source, target)
+                raise
+            return {"status": "ok", "action": action, "removed": len(indexes),
+                    "quarantined": [str(source) for source, _ in moved]}
 
     def _locate(self, item_id: str):
         entry, snap = self._read(); self._validate(snap)

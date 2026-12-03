@@ -95,7 +95,26 @@ class MemoryImageView(HomeAssistantView):
         except KeyError: raise web.HTTPNotFound()
         except MemoryError as err: return error(self, str(err), 422)
 
+class CleanupView(HomeAssistantView):
+    url = "/api/llm_vision_trainer/cleanup"; name = "api:llm_vision_trainer:cleanup"; requires_auth = True
+    async def post(self, request):
+        try: payload = await request.json()
+        except Exception: return error(self, "Corpo JSON non valido")
+        action = str(payload.get("action") or "")
+        phase = str(payload.get("phase") or "preview")
+        keep = payload.get("keep")
+        try:
+            keep = int(keep) if keep is not None else None
+            rt = runtime(request)
+            if action == "candidates":
+                result = await rt.store.preview_candidate_purge() if phase == "preview" else await rt.store.apply_candidate_purge(str(payload.get("confirm_token") or ""), rt.images.root)
+            elif action in {"retention", "non_carrier"}:
+                result = await rt.memory.preview_cleanup(action, keep) if phase == "preview" else await rt.memory.apply_cleanup(action, str(payload.get("confirm_token") or ""), keep)
+            else: return error(self, "Pulizia non valida")
+            return self.json(result)
+        except (MemoryError, MemoryConflict, ValueError) as err: return error(self, str(err), 409)
+
 def async_register_views(hass: HomeAssistant) -> None:
     if hass.data.get(f"{DOMAIN}_views_registered"): return
-    for view in (CandidatesView, ClassifiedView, ClassificationView, ImageView, MemoryView, MemoryItemView, MemoryImageView): hass.http.register_view(view())
+    for view in (CandidatesView, ClassifiedView, ClassificationView, ImageView, MemoryView, MemoryItemView, MemoryImageView, CleanupView): hass.http.register_view(view())
     hass.data[f"{DOMAIN}_views_registered"] = True

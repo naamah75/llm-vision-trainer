@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0-beta.1
+
+- Add preview-and-confirm retention per courier with a configurable limit.
+- Add safe cleanup for “Non corriere” memory examples.
+- Add safe cleanup for pending candidates and their cached images.
+- Back up state and quarantine files before every destructive cleanup.
+- Reject stale cleanup previews and concurrent double submissions.
+
 ## 0.1.0 - 2026-11-29
 
 - First stable release after the beta soak period.

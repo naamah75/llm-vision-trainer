@@ -1,19 +1,26 @@
 from __future__ import annotations
 import asyncio
 from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
 from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from .const import STORE_KEY, STORE_VERSION
 from .models import Classification, utcnow
 
-EMPTY = {"schema": STORE_VERSION, "candidates": {}, "classifications": {}, "migration": {}}
+EMPTY = {"schema": STORE_VERSION, "candidates": {}, "classifications": {}, "dismissed": {}, "migration": {}}
 
 class TrainerStore:
     def __init__(self, hass: HomeAssistant) -> None:
         self._store = Store(hass, STORE_VERSION, STORE_KEY)
         self._lock = asyncio.Lock()
         self._data: dict[str, Any] | None = None
+        self._hass = hass
 
     async def _load_locked(self) -> dict[str, Any]:
         if self._data is None:
@@ -40,7 +47,7 @@ class TrainerStore:
             data = await self._load_locked()
             for item in items:
                 event_id = str(item.get("event_id", ""))
-                if event_id and event_id not in data["classifications"]: data["candidates"][event_id] = item
+                if event_id and event_id not in data["classifications"] and event_id not in data["dismissed"]: data["candidates"][event_id] = item
             await self._store.async_save(data)
 
     async def classify(self, event_id: str, label: str) -> dict[str, Any] | None:
@@ -72,3 +79,51 @@ class TrainerStore:
                     data["classifications"][event_id] = Classification(event_id, label, candidate={"event_id": event_id, "source": "ring_training"}, migrated=True).as_dict(); count += 1
             data["migration"]["ring_training_v1"] = {"completed_at": utcnow(), "imported": count}
             await self._store.async_save(data); return count
+
+    @staticmethod
+    def _purge_token(data: dict[str, Any]) -> str:
+        return hashlib.sha256(json.dumps(data.get("candidates", {}), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    async def preview_candidate_purge(self) -> dict[str, Any]:
+        async with self._lock:
+            data = await self._load_locked(); items = list(data["candidates"].values())
+            return {"status": "preview", "count": len(items),
+                    "items": [{"event_id": x.get("event_id"), "title": x.get("title"), "image_id": x.get("image_id")} for x in items[:100]],
+                    "truncated": len(items) > 100, "confirm_token": self._purge_token(data)}
+
+    async def apply_candidate_purge(self, token: str, image_root: Path) -> dict[str, Any]:
+        async with self._lock:
+            data = await self._load_locked()
+            if not token or not hashlib.compare_digest(token, self._purge_token(data)):
+                raise ValueError("Anteprima scaduta: la coda è cambiata; eseguire una nuova anteprima")
+            original = deepcopy(data); candidates = list(data["candidates"].values())
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            storage = Path(self._hass.config.path(".storage"))
+            backup = storage / "llm_vision_trainer" / "backups" / f"{stamp}-candidate-purge.json"
+            quarantine = storage / "llm_vision_trainer" / "candidate_quarantine" / stamp
+            moved: list[tuple[Path, Path]] = []
+            def prepare():
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                temp = backup.with_suffix(".tmp")
+                temp.write_text(json.dumps(original, ensure_ascii=False, indent=2), encoding="utf-8"); os.replace(temp, backup)
+                quarantine.mkdir(parents=True, exist_ok=True)
+                for item in candidates:
+                    image_id = str(item.get("image_id") or "")
+                    source = image_root / image_id
+                    if image_id and Path(image_id).name == image_id and source.is_file():
+                        target = quarantine / image_id; shutil.move(str(source), str(target)); moved.append((target, source))
+            await self._hass.async_add_executor_job(prepare)
+            data["candidates"] = {}
+            dismissed_at = datetime.now(timezone.utc).isoformat()
+            for item in candidates:
+                event_id = str(item.get("event_id") or "")
+                if event_id: data["dismissed"][event_id] = {"dismissed_at": dismissed_at}
+            try: await self._store.async_save(data)
+            except Exception:
+                data.clear(); data.update(original)
+                def restore():
+                    for source, target in reversed(moved):
+                        target.parent.mkdir(parents=True, exist_ok=True); shutil.move(str(source), str(target))
+                await self._hass.async_add_executor_job(restore); raise
+            return {"status": "ok", "removed": len(candidates), "images_quarantined": len(moved),
+                    "backup": str(backup), "quarantine": str(quarantine)}
