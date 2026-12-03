@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-beta.4
+
+- Redesign the Trainer card with compact responsive event rows, carrier chips and slimmer segmented navigation.
+- Make the memory manager denser with compact cards, accessible mobile controls and a clear safe-cleanup toolbar with count previews.
+
 ## 0.2.0-beta.3
 
 - Extend retention and “Non corriere” cleanup to the Trainer classified history.
