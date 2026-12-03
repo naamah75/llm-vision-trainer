@@ -7,6 +7,7 @@ import binascii
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -278,7 +279,7 @@ class MemoryManager:
             entry, snap = self._read(); self._validate(snap)
             indexes = self._cleanup_plan(snap, action, keep)
             expected = self._cleanup_token(snap, action, keep, indexes)
-            if not token or not hashlib.compare_digest(token, expected):
+            if not token or not hmac.compare_digest(token, expected):
                 raise MemoryConflict("Anteprima scaduta: la memoria è cambiata; eseguire una nuova anteprima")
             original = deepcopy(snap)
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")

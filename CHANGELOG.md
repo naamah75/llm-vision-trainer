@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0-beta.2
+
+- Fix cleanup confirmation on Python 3.14 by using `hmac.compare_digest`.
+- Show structured backend errors instead of `[object Object]` in the card.
+
 ## 0.2.0-beta.1
 
 - Add preview-and-confirm retention per courier with a configurable limit.

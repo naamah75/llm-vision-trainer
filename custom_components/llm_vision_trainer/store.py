@@ -3,6 +3,7 @@ import asyncio
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -94,7 +95,7 @@ class TrainerStore:
     async def apply_candidate_purge(self, token: str, image_root: Path) -> dict[str, Any]:
         async with self._lock:
             data = await self._load_locked()
-            if not token or not hashlib.compare_digest(token, self._purge_token(data)):
+            if not token or not hmac.compare_digest(token, self._purge_token(data)):
                 raise ValueError("Anteprima scaduta: la coda è cambiata; eseguire una nuova anteprima")
             original = deepcopy(data); candidates = list(data["candidates"].values())
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
