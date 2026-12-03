@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 - 2026-12-03
+
+- Add preview-and-confirm cleanup for courier retention, “Non corriere” examples and pending candidates.
+- Include Trainer classified history and safely remove only unreferenced cache images.
+- Improve cleanup reliability, rollback protection and structured error reporting.
+- Redesign the Trainer card with compact responsive rows, carrier chips, slimmer navigation and a denser memory manager.
+
 ## 0.2.0-beta.4
 
 - Redesign the Trainer card with compact responsive event rows, carrier chips and slimmer segmented navigation.
