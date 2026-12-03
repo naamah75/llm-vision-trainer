@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from .const import STORE_KEY, STORE_VERSION
+from .cleanup import classification_cleanup_ids
 from .models import Classification, utcnow
 
 EMPTY = {"schema": STORE_VERSION, "candidates": {}, "classifications": {}, "dismissed": {}, "migration": {}}
@@ -88,7 +89,10 @@ class TrainerStore:
     async def preview_candidate_purge(self) -> dict[str, Any]:
         async with self._lock:
             data = await self._load_locked(); items = list(data["candidates"].values())
+            referenced = {str(x.get("candidate", {}).get("image_id") or "") for x in data["classifications"].values()}
+            cache_count = len({str(x.get("image_id") or "") for x in items if x.get("image_id")} - referenced)
             return {"status": "preview", "count": len(items),
+                    "counts": {"memory": 0, "history": 0, "candidates": len(items), "cache": cache_count},
                     "items": [{"event_id": x.get("event_id"), "title": x.get("title"), "image_id": x.get("image_id")} for x in items[:100]],
                     "truncated": len(items) > 100, "confirm_token": self._purge_token(data)}
 
@@ -98,6 +102,7 @@ class TrainerStore:
             if not token or not hmac.compare_digest(token, self._purge_token(data)):
                 raise ValueError("Anteprima scaduta: la coda è cambiata; eseguire una nuova anteprima")
             original = deepcopy(data); candidates = list(data["candidates"].values())
+            referenced = {str(x.get("candidate", {}).get("image_id") or "") for x in data["classifications"].values()}
             stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
             storage = Path(self._hass.config.path(".storage"))
             backup = storage / "llm_vision_trainer" / "backups" / f"{stamp}-candidate-purge.json"
@@ -111,9 +116,13 @@ class TrainerStore:
                 for item in candidates:
                     image_id = str(item.get("image_id") or "")
                     source = image_root / image_id
-                    if image_id and Path(image_id).name == image_id and source.is_file():
+                    if image_id and image_id not in referenced and Path(image_id).name == image_id and source.is_file():
                         target = quarantine / image_id; shutil.move(str(source), str(target)); moved.append((target, source))
-            await self._hass.async_add_executor_job(prepare)
+            try:
+                await self._hass.async_add_executor_job(prepare)
+            except Exception:
+                await self._hass.async_add_executor_job(self._restore_moved, moved)
+                raise
             data["candidates"] = {}
             dismissed_at = datetime.now(timezone.utc).isoformat()
             for item in candidates:
@@ -128,3 +137,88 @@ class TrainerStore:
                 await self._hass.async_add_executor_job(restore); raise
             return {"status": "ok", "removed": len(candidates), "images_quarantined": len(moved),
                     "backup": str(backup), "quarantine": str(quarantine)}
+
+    @staticmethod
+    def _history_plan(data: dict[str, Any], action: str, keep: int | None) -> list[str]:
+        return classification_cleanup_ids(data.get("classifications", {}), action, keep)
+
+    @classmethod
+    def _history_token(cls, data: dict[str, Any], action: str, keep: int | None,
+                       event_ids: list[str]) -> str:
+        payload = {"candidates": data.get("candidates", {}),
+                   "classifications": data.get("classifications", {}),
+                   "action": action, "keep": keep, "event_ids": event_ids}
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    async def preview_history_cleanup(self, action: str, keep: int | None = None,
+                                      protected_images: set[str] | None = None) -> dict[str, Any]:
+        async with self._lock:
+            data = await self._load_locked()
+            event_ids = self._history_plan(data, action, keep)
+            items = [data["classifications"][event_id] for event_id in event_ids]
+            removed_images = {str(x.get("candidate", {}).get("image_id") or "") for x in items}
+            referenced = {str(x.get("image_id") or "") for x in data["candidates"].values()}
+            referenced.update(str(x.get("candidate", {}).get("image_id") or "")
+                              for event_id, x in data["classifications"].items() if event_id not in event_ids)
+            referenced.update(protected_images or set())
+            cache_ids = sorted(x for x in removed_images if x and x not in referenced and Path(x).name == x)
+            return {"status": "preview", "count": len(event_ids), "cache_count": len(cache_ids),
+                    "items": [{"event_id": x.get("event_id"), "title": x.get("candidate", {}).get("title"),
+                               "label": x.get("label"), "image_id": x.get("candidate", {}).get("image_id")}
+                              for x in items[:100]], "truncated": len(items) > 100,
+                    "confirm_token": self._history_token(data, action, keep, event_ids)}
+
+    async def apply_history_cleanup(self, action: str, keep: int | None, token: str,
+                                    image_root: Path, protected_images: set[str] | None = None) -> dict[str, Any]:
+        """Remove classified history and quarantine only cache files with no remaining owner."""
+        async with self._lock:
+            data = await self._load_locked(); event_ids = self._history_plan(data, action, keep)
+            if not token or not hmac.compare_digest(token, self._history_token(data, action, keep, event_ids)):
+                raise ValueError("Anteprima scaduta: lo storico è cambiato; eseguire una nuova anteprima")
+            original = deepcopy(data); removed = [data["classifications"][x] for x in event_ids]
+            for event_id in event_ids: data["classifications"].pop(event_id, None)
+            referenced = {str(x.get("image_id") or "") for x in data["candidates"].values()}
+            referenced.update(str(x.get("candidate", {}).get("image_id") or "") for x in data["classifications"].values())
+            referenced.update(protected_images or set())
+            image_ids = sorted({str(x.get("candidate", {}).get("image_id") or "") for x in removed} - referenced)
+            image_ids = [x for x in image_ids if x and Path(x).name == x]
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+            storage = Path(self._hass.config.path(".storage"))
+            backup = storage / "llm_vision_trainer" / "backups" / f"{stamp}-history-{action}.json"
+            quarantine = storage / "llm_vision_trainer" / "history_quarantine" / stamp
+            moved: list[tuple[Path, Path]] = []
+            def prepare():
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                temp = backup.with_suffix(".tmp")
+                temp.write_text(json.dumps(original, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(temp, backup); quarantine.mkdir(parents=True, exist_ok=True)
+                for image_id in image_ids:
+                    source = image_root / image_id
+                    if source.is_file():
+                        target = quarantine / image_id; shutil.move(str(source), str(target)); moved.append((target, source))
+            try:
+                await self._hass.async_add_executor_job(prepare)
+            except Exception:
+                data.clear(); data.update(original)
+                await self._hass.async_add_executor_job(self._restore_moved, moved)
+                raise
+            try: await self._store.async_save(data)
+            except Exception:
+                data.clear(); data.update(original)
+                await self._hass.async_add_executor_job(self._restore_moved, moved); raise
+            return {"status": "ok", "removed": len(event_ids), "images_quarantined": len(moved),
+                    "backup": str(backup), "quarantine": str(quarantine),
+                    "_rollback": {"original": original, "moved": moved}}
+
+    @staticmethod
+    def _restore_moved(moved: list[tuple[Path, Path]]) -> None:
+        for source, target in reversed(moved):
+            if source.exists():
+                target.parent.mkdir(parents=True, exist_ok=True); shutil.move(str(source), str(target))
+
+    async def rollback_history_cleanup(self, receipt: dict[str, Any]) -> None:
+        rollback = receipt.get("_rollback") or {}
+        async with self._lock:
+            data = await self._load_locked(); data.clear(); data.update(deepcopy(rollback["original"]))
+            await self._store.async_save(data)
+            await self._hass.async_add_executor_job(self._restore_moved, rollback.get("moved", []))

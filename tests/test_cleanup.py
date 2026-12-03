@@ -36,4 +36,26 @@ class CleanupPlanningTests(unittest.TestCase):
         self.assertIn('data["dismissed"][event_id]', source)
         self.assertLess(source.index('backup.parent.mkdir'), source.index('data["candidates"] = {}'))
 
+    def test_history_retention_keeps_newest_per_label(self):
+        records = {
+            "g1": {"label": "gls", "updated_at": "2026-01-01"},
+            "g2": {"label": "gls", "updated_at": "2026-01-03"},
+            "g3": {"label": "gls", "updated_at": "2026-01-02"},
+            "a1": {"label": "amazon", "updated_at": "2026-01-01"},
+            "n1": {"label": "non_corriere", "updated_at": "2026-01-04"},
+        }
+        self.assertEqual(cleanup.classification_cleanup_ids(records, "retention", 2), ["g1"])
+        self.assertEqual(cleanup.classification_cleanup_ids(records, "non_carrier"), ["n1"])
+
+    def test_combined_cleanup_contract_has_stale_check_shared_refs_and_rollback(self):
+        root = Path(__file__).parents[1] / "custom_components/llm_vision_trainer"
+        api = (root / "api.py").read_text()
+        store = (root / "store.py").read_text()
+        self.assertIn('"memory": memory["confirm_token"]', api)
+        self.assertIn("rollback_history_cleanup", api)
+        self.assertIn("image_id not in referenced", store)
+        self.assertIn("protected_images", store)
+        self.assertLess(store.index('temp.write_text(json.dumps(original'),
+                        store.index('await self._store.async_save(data)', store.index('apply_history_cleanup')))
+
 if __name__ == "__main__": unittest.main()

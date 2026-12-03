@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0-beta.3
+
+- Extend retention and “Non corriere” cleanup to the Trainer classified history.
+- Quarantine only cache images that are no longer referenced by another record.
+- Show separate preview counts for LLM Vision memory, classified history and cache files.
+- Coordinate stale-preview checks and rollback across memory and Trainer history.
+
 ## 0.2.0-beta.2
 
 - Fix cleanup confirmation on Python 3.14 by using `hmac.compare_digest`.

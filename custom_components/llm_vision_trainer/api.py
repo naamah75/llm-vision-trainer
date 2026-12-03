@@ -1,4 +1,8 @@
 from __future__ import annotations
+import hashlib
+import hmac
+import json
+from pathlib import Path
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant
@@ -109,7 +113,42 @@ class CleanupView(HomeAssistantView):
             if action == "candidates":
                 result = await rt.store.preview_candidate_purge() if phase == "preview" else await rt.store.apply_candidate_purge(str(payload.get("confirm_token") or ""), rt.images.root)
             elif action in {"retention", "non_carrier"}:
-                result = await rt.memory.preview_cleanup(action, keep) if phase == "preview" else await rt.memory.apply_cleanup(action, str(payload.get("confirm_token") or ""), keep)
+                memory = await rt.memory.preview_cleanup(action, keep)
+                _, memory_snapshot = rt.memory._read()
+                removed_memory_files = {str(x.get("filename") or "") for x in memory["items"]}
+                protected = {Path(str(x)).name for x in memory_snapshot["memory_paths"]} - removed_memory_files
+                history = await rt.store.preview_history_cleanup(action, keep, protected)
+                combined = hashlib.sha256(json.dumps({"memory": memory["confirm_token"],
+                                                       "history": history["confirm_token"],
+                                                       "action": action, "keep": keep},
+                                                      sort_keys=True).encode()).hexdigest()
+                if phase == "preview":
+                    result = {"status": "preview", "action": action, "keep": keep,
+                              "count": memory["count"] + history["count"],
+                              "counts": {"memory": memory["count"], "history": history["count"],
+                                         "cache": history["cache_count"]},
+                              "items": (memory["items"] + history["items"])[:100],
+                              "truncated": memory["truncated"] or history["truncated"] or
+                                           memory["count"] + history["count"] > 100,
+                              "confirm_token": combined}
+                else:
+                    supplied = str(payload.get("confirm_token") or "")
+                    if not supplied or not hmac.compare_digest(supplied, combined):
+                        raise MemoryConflict("Anteprima scaduta: memoria o storico sono cambiati; eseguire una nuova anteprima")
+                    history_result = await rt.store.apply_history_cleanup(
+                        action, keep, history["confirm_token"], rt.images.root, protected)
+                    try:
+                        memory_result = await rt.memory.apply_cleanup(action, memory["confirm_token"], keep)
+                    except Exception:
+                        await rt.store.rollback_history_cleanup(history_result)
+                        raise
+                    history_result.pop("_rollback", None)
+                    result = {"status": "ok", "action": action,
+                              "removed": memory_result["removed"] + history_result["removed"],
+                              "counts": {"memory": memory_result["removed"],
+                                         "history": history_result["removed"],
+                                         "cache": history_result["images_quarantined"]},
+                              "memory": memory_result, "history": history_result}
             else: return error(self, "Pulizia non valida")
             return self.json(result)
         except (MemoryError, MemoryConflict, ValueError) as err: return error(self, str(err), 409)
